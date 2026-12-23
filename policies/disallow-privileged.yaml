@@ -1,24 +1,23 @@
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
 metadata:
-  name: disallow-privileged-three-tier
+  name: disallow-privileged-containers
 spec:
-  validationFailureAction: Enforce
-  background: true
-  rules:
-    - name: deny-privileged-and-escalation
-      match:
-        any:
-          - resources:
-              kinds:
-                - Pod
-              namespaces:
-                - three-tier-app
-      validate:
-        message: "Containers in three-tier-app must set privileged: false and allowPrivilegeEscalation: false."
-        pattern:
-          spec:
-            containers:
-              - securityContext:
-                  =(privileged): false
-                  allowPrivilegeEscalation: false
+  validationActions:
+    - Deny
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: three-tier-app
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  validations:
+    - expression: >
+        object.spec.containers.all(c,
+          !c.?securityContext.privileged.orValue(false) &&
+          !c.?securityContext.allowPrivilegeEscalation.orValue(false)
+        )
+      message: "Privileged containers and allowPrivilegeEscalation are blocked in three-tier-app."

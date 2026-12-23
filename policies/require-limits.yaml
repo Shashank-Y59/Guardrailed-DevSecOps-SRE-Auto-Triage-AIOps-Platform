@@ -1,25 +1,25 @@
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
 metadata:
-  name: require-resource-limits-three-tier
+  name: require-resource-limits
 spec:
-  validationFailureAction: Enforce
-  background: true
-  rules:
-    - name: check-cpu-memory-limits
-      match:
-        any:
-          - resources:
-              kinds:
-                - Pod
-              namespaces:
-                - three-tier-app
-      validate:
-        message: "Every container in three-tier-app must define CPU and memory limits."
-        pattern:
-          spec:
-            containers:
-              - resources:
-                  limits:
-                    memory: "?*"
-                    cpu: "?*"
+  validationActions:
+    - Deny
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: three-tier-app
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  validations:
+    - expression: >
+        object.spec.containers.all(c,
+          has(c.resources) &&
+          has(c.resources.limits) &&
+          has(c.resources.limits.cpu) &&
+          has(c.resources.limits.memory)
+        )
+      message: "Every container in three-tier-app must define CPU and memory limits."
