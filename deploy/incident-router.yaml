@@ -59,7 +59,7 @@ spec:
       labels:
         app: incident-router
         tier: ops
-  spec:
+    spec:
       serviceAccountName: incident-router-sa
       automountServiceAccountToken: false
       securityContext:
@@ -69,7 +69,7 @@ spec:
         fsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
-        containers:
+      containers:
         - name: incident-router
           image: ghcr.io/shashank-y59/automated-devsecops-pr-gate---ai-security-advisor/incident-router@sha256:<SHA256_DIGEST>
           imagePullPolicy: Always
@@ -80,8 +80,13 @@ spec:
             - configMapRef:
                 name: incident-router-config
           securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
+            seccompProfile:
+              type: RuntimeDefault
             capabilities:
               drop:
                 - ALL
