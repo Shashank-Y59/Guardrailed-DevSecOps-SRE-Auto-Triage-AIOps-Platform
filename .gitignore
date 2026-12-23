@@ -6,3 +6,7 @@ venv/
 reports/
 .DS_Store
 scripts/dummy_secret_test.env
+
+.venv/
+.pytest_cache/
+__pycache__/

@@ -1,0 +1,24 @@
+namespace: three-tier-app
+default_jira_project: OPS
+services:
+  frontend-nginx:
+    tier: web
+    slack_owner_ids:
+      - U01WEBOWNER
+    jira_project: OPS
+    jira_component: nginx
+    runbook: docs/runbooks/nginx-502.md
+  backend-api:
+    tier: api
+    slack_owner_ids:
+      - U01APIOWNER
+    jira_project: OPS
+    jira_component: fastapi
+    runbook: docs/runbooks/fastapi-5xx.md
+  postgres-db:
+    tier: database
+    slack_owner_ids:
+      - U01DBOWNER
+    jira_project: OPS
+    jira_component: postgres
+    runbook: docs/runbooks/postgres-connections.md

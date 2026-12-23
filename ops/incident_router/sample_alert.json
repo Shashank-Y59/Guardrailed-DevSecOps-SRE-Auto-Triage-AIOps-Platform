@@ -1,0 +1,10 @@
+{
+  "service": "backend-api",
+  "alertname": "High5xxRate",
+  "env": "prod",
+  "logs": [
+    "ERROR db pool exhausted url=postgresql://app:s3cr3t@postgres-db:5432/app",
+    "ERROR db pool exhausted url=postgresql://app:s3cr3t@postgres-db:5432/app",
+    "WARN retrying Authorization: Bearer eyJhbGciOiJIUzI1NiJ9 user=oncall@example.com"
+  ]
+}

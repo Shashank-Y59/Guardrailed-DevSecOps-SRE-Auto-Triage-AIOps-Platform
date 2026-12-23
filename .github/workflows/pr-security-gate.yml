@@ -48,15 +48,16 @@ jobs:
         continue-on-error: true
         run: |
           docker run --rm -v "${{ github.workspace }}:/repo" bridgecrew/checkov:3.2.340 \
-            -d /repo/deploy --framework kubernetes --output json --output-file-path /repo/reports 
+            -d /repo/deploy --framework kubernetes --output json --output-file-path /repo/reports
 
-      - name: 2c. Backend SAST Scan (Semgrep)
+      - name: 2c. Backend & Incident Router SAST Scan (Semgrep)
         id: semgrep_backend
         continue-on-error: true
         run: |
           docker run --rm -v "${{ github.workspace }}:/repo" semgrep/semgrep:latest \
             semgrep scan --config p/python --config p/fastapi --config p/owasp-top-ten \
-            --severity ERROR --error --json --output /repo/reports/semgrep-backend.json /repo/apps/backend
+            --severity ERROR --error --json --output /repo/reports/semgrep-backend.json \
+            /repo/apps/backend /repo/ops/incident_router
 
       - name: Build Container Images
         id: build
@@ -64,6 +65,7 @@ jobs:
         run: |
           docker build --pull -t backend:pr apps/backend
           docker build --pull -t frontend:pr apps/frontend
+          docker build --pull -f ops/incident_router/Dockerfile -t incident-router:pr .
 
       - name: 3a. Trivy Backend Image Scan
         id: trivy_backend
@@ -83,7 +85,16 @@ jobs:
             aquasec/trivy:0.77.0 image frontend:pr \
             --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --format json --output /repo/reports/trivy-frontend.json
 
-      - name: 3c. Generate CycloneDX SBOMs (Trivy)
+      - name: 3c. Trivy Incident Router Image Scan
+        id: trivy_router
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "${{ github.workspace }}:/repo" \
+            aquasec/trivy:0.77.0 image incident-router:pr \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --format json --output /repo/reports/trivy-router.json
+
+      - name: 3d. Generate CycloneDX SBOMs (Trivy)
         id: sbom
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         continue-on-error: true
@@ -94,6 +105,9 @@ jobs:
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "${{ github.workspace }}:/repo" \
             aquasec/trivy:0.77.0 image frontend:pr \
             --format cyclonedx --output /repo/reports/sbom-frontend.cdx.json
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "${{ github.workspace }}:/repo" \
+            aquasec/trivy:0.77.0 image incident-router:pr \
+            --format cyclonedx --output /repo/reports/sbom-incident-router.cdx.json
 
       - name: 4. AI Security Advisor (Explains Failures on PR)
         if: always() && github.event_name == 'pull_request'
@@ -115,6 +129,7 @@ jobs:
              [ "${{ steps.build.outcome }}" != "success" ] || \
              [ "${{ steps.trivy_backend.outcome }}" != "success" ] || \
              [ "${{ steps.trivy_frontend.outcome }}" != "success" ] || \
+             [ "${{ steps.trivy_router.outcome }}" != "success" ] || \
              [ "${{ steps.sbom.outcome }}" != "success" ]; then
             echo "Security gate failed. Blocking PR merge."
             exit 1
@@ -145,14 +160,18 @@ jobs:
           REPO_LOWER="$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
           BACKEND_IMG="ghcr.io/${REPO_LOWER}/backend:${{ github.sha }}"
           FRONTEND_IMG="ghcr.io/${REPO_LOWER}/frontend:${{ github.sha }}"
+          ROUTER_IMG="ghcr.io/${REPO_LOWER}/incident-router:${{ github.sha }}"
 
           docker build --pull --provenance=false -t "$BACKEND_IMG" apps/backend
           docker build --pull --provenance=false -t "$FRONTEND_IMG" apps/frontend
+          docker build --pull --provenance=false -f ops/incident_router/Dockerfile -t "$ROUTER_IMG" .
           docker push "$BACKEND_IMG"
           docker push "$FRONTEND_IMG"
+          docker push "$ROUTER_IMG"
 
           echo "backend_ref=$(docker inspect --format='{{index .RepoDigests 0}}' "$BACKEND_IMG")" >> "$GITHUB_OUTPUT"
           echo "frontend_ref=$(docker inspect --format='{{index .RepoDigests 0}}' "$FRONTEND_IMG")" >> "$GITHUB_OUTPUT"
+          echo "router_ref=$(docker inspect --format='{{index .RepoDigests 0}}' "$ROUTER_IMG")" >> "$GITHUB_OUTPUT"
 
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -161,6 +180,8 @@ jobs:
         env:
           BACKEND_REF: ${{ steps.push_images.outputs.backend_ref }}
           FRONTEND_REF: ${{ steps.push_images.outputs.frontend_ref }}
+          ROUTER_REF: ${{ steps.push_images.outputs.router_ref }}
         run: |
           cosign sign --yes "$BACKEND_REF"
           cosign sign --yes "$FRONTEND_REF"
+          cosign sign --yes "$ROUTER_REF"
