@@ -1,242 +1,293 @@
-# Automated DevSecOps PR Gate & AI Security Advisor
+# Guardrailed DevSecOps, SRE, and AIOps Platform
 
-A hardened three-tier application built with Nginx, FastAPI, and PostgreSQL. The repository includes Kubernetes manifests, Kyverno and Falco policies, and a GitHub Actions security gate using Gitleaks, Trivy, Checkov, Semgrep, CycloneDX SBOMs, and optional Gemini remediation guidance.
+A hardened three-tier application and automated incident triage service for Kubernetes.
 
-## Table of Contents
+The repository combines:
 
-- [Architecture](#architecture)
-- [Features](#features)
-- [API](#api)
-- [Build the Images](#build-the-images)
-- [Run Security Scans](#run-security-scans)
-- [Deploy to Kubernetes](#deploy-to-kubernetes)
-- [Pull Request Security Gate](#pull-request-security-gate)
-- [Supply Chain Verification](#supply-chain-verification)
-- [Repository Layout](#repository-layout)
+- An Nginx frontend, FastAPI backend, and PostgreSQL database.
+- An incident-router API that scrubs sensitive values, deduplicates alerts, resolves service owners, and creates Slack/Jira notifications.
+- A GitHub Actions pull-request gate with secret, IaC, SAST, container, and SBOM checks.
+- Kyverno admission policies, Falco runtime rules, and keyless Cosign image signing.
 
 ## Architecture
 
 ```text
 Browser
-   |
-   | HTTP :8080
-   v
+  |
+  | HTTP :8080
+  v
 Nginx frontend
-   |
-   | /api/* -> http://backend-service:8000
-   v
+  |
+  | /api/* -> backend-service:8000
+  v
 FastAPI backend
-   |
-   | PostgreSQL protocol :5432
-   v
+  |
+  | PostgreSQL :5432
+  v
 PostgreSQL StatefulSet
+
+Alert source
+  |
+  | POST /webhook/alert
+  v
+Incident router
+  |-- scrub and deduplicate
+  |-- resolve owner from service-catalog.yaml
+  |-- create Slack war room
+  `-- create Jira ticket
 ```
 
-| Component | Technology | Purpose |
+## Components
+
+| Component | Location | Purpose |
 |---|---|---|
-| Frontend | Nginx unprivileged image | Serves the order portal and proxies `/api/*` requests |
-| Backend | Python 3.12, FastAPI, Uvicorn | Provides health, metrics, orders, and chaos endpoints |
-| Database | PostgreSQL 16 Alpine | Stores orders with a persistent `1Gi` volume |
-| Kubernetes | Deployments, StatefulSet, Services, NetworkPolicies | Runs and isolates the application |
-| Admission policy | Kyverno | Enforces workload security, resources, and signed images |
-| Runtime policy | Falco | Detects shell execution and unexpected network connections |
-| Security gate | GitHub Actions | Blocks unsafe pull requests and signs release images |
+| Frontend | `apps/frontend/` | Serves the UI and proxies `/api/*` |
+| Backend | `apps/backend/` | Provides health, metrics, and order APIs |
+| Database | `apps/database/` | Initializes PostgreSQL |
+| Incident router | `ops/incident_router/` | Processes and triages alert webhooks |
+| Kubernetes manifests | `deploy/` | Deploys the application and router |
+| Admission policies | `policies/` | Enforces workload and image controls |
+| Security workflow | `.github/workflows/pr-security-gate.yml` | Gates PRs and signs release images |
 
-## Features
-
-- PostgreSQL-backed order API
-- Prometheus metrics at `/metrics`
-- Separate process liveness and database readiness checks
-- Swagger, ReDoc, and OpenAPI disabled when `ENV=production`
-- Optional chaos endpoint controlled by `ENABLE_CHAOS`
-- Security headers and hidden Nginx server version
-- Non-root containers with read-only root filesystems
-- Dropped Linux capabilities and RuntimeDefault seccomp profiles
-- SHA-256 digest-pinned workload images
-- NetworkPolicies for frontend, backend, and PostgreSQL traffic
-- Kyverno and Falco policy rules
-- CycloneDX SBOM generation
-- Keyless Cosign signing through GitHub OIDC
-
-## API
+## Backend API
 
 | Method | Application path | Frontend path | Description |
 |---|---|---|---|
-| `GET` | `/live` | - | Verifies that the backend process is running |
-| `GET` | `/health` | - | Verifies the PostgreSQL connection |
+| `GET` | `/live` | - | Verifies that the process is running |
+| `GET` | `/health` | - | Verifies PostgreSQL connectivity |
 | `GET` | `/metrics` | - | Returns Prometheus metrics |
-| `GET` | `/orders` | `/api/orders` | Lists orders in the database |
-| `POST` | `/chaos/error` | `/api/chaos/error` | Returns `500` when `ENABLE_CHAOS=true` |
+| `GET` | `/orders` | `/api/orders` | Lists stored orders |
+| `POST` | `/chaos/error` | `/api/chaos/error` | Returns `500` only when chaos is enabled |
 
-The backend reads the PostgreSQL password from `/etc/secrets/db/password` when mounted and falls back to `DB_PASSWORD`.
+## Incident Router API
+
+| Endpoint | Method | Purpose |
+|---|---|---|
+| `/healthz` | `GET` | Reports router health and dry-run mode |
+| `/webhook/alert` | `POST` | Accepts an alert, triages it, and returns deduplication details |
+
+Example payload:
+
+```json
+{
+  "service": "backend-api",
+  "alertname": "High5xxRate",
+  "env": "prod",
+  "logs": [
+    "ERROR db pool exhausted",
+    "WARN retrying database connection"
+  ]
+}
+```
+
+The router:
+
+- Redacts bearer tokens, passwords, secrets, API keys, database URLs, and email addresses.
+- Removes duplicate log entries and adds repeat counts.
+- Uses `ops/incident_router/service-catalog.yaml` to resolve Slack owners and Jira projects.
+- Stores incident fingerprints in SQLite to prevent duplicate processing.
+- Runs in dry-run mode by default.
 
 ## Prerequisites
 
-- Docker with Buildx
+- Docker Desktop or Docker Engine
 - PowerShell on Windows or Bash on Linux/macOS
-- `kubectl` and access to a Kubernetes cluster
-- Trivy CLI for optional standalone image scans
-- A Gemini API key for optional AI remediation comments
+- `kubectl`
+- A Kubernetes cluster; Docker Desktop Kubernetes or kind is suitable
+- Helm for Kyverno installation
+- Kind for the local cluster examples
 
-## Build the Images
+## Build Container Images
 
 Run from the repository root:
 
 ```powershell
 docker build --pull --provenance=false -t backend:local apps/backend
 docker build --pull --provenance=false -t frontend:local apps/frontend
+docker build --pull --provenance=false -f ops/incident_router/Dockerfile -t incident-router:local .
 ```
 
-The backend listens on port `8000` and runs as UID `10001`. The frontend listens on port `8080` and runs with the Nginx unprivileged configuration.
+## Run Local Security Scans
 
-## Run Security Scans
-
-### Windows
+Windows:
 
 ```powershell
 .\scripts\run_local_scans.ps1
 ```
 
-### Linux or macOS
+Linux or macOS:
 
 ```bash
 chmod +x scripts/run_local_scans.sh
 ./scripts/run_local_scans.sh
 ```
 
-The local scripts create reports under `reports/`:
-
-- `gitleaks.json`: secret scan findings
-- `trivy-config.json`: high and critical IaC findings
-- `results_json.json`: Checkov Kubernetes findings
-
-The local scripts do not build or scan container images. After building both images, scan them with Trivy:
+Reports are written to `reports/`. The scripts generate Gitleaks, Trivy, and Checkov output. Use Trivy to scan the locally built images:
 
 ```bash
 trivy image --severity HIGH,CRITICAL --ignore-unfixed backend:local
 trivy image --severity HIGH,CRITICAL --ignore-unfixed frontend:local
+trivy image --severity HIGH,CRITICAL --ignore-unfixed incident-router:local
 ```
 
-## Deploy to Kubernetes
+## Deploy to a Local kind Cluster
 
-Create the required database secret and initialization ConfigMap:
+Create the cluster:
 
 ```bash
-kubectl create namespace three-tier-app
+kind create cluster --name devsecops-lab
+kubectl get nodes
+```
+
+Create the namespace and database resources:
+
+```bash
+kubectl apply -f deploy/k8s-3tier.yaml
 
 kubectl create secret generic db-credentials \
   --namespace three-tier-app \
-  --from-literal=password='replace-with-a-secure-password'
+  --from-literal=password='change-me-local-lab' \
+  --from-literal=POSTGRES_USER='appuser' \
+  --from-literal=POSTGRES_DB='ordersdb'
 
 kubectl create configmap db-init \
   --namespace three-tier-app \
   --from-file=init.sql=apps/database/init.sql
-
-kubectl apply -f deploy/k8s-3tier.yaml
-kubectl -n three-tier-app get pods,svc
 ```
 
-The manifest includes:
-
-- Two frontend replicas and two backend replicas
-- One PostgreSQL replica with `1Gi` persistent storage
-- Frontend, backend, and PostgreSQL Services
-- NetworkPolicies restricting pod traffic
-- Digest-pinned images and `imagePullPolicy: Always`
-- Resource limits and hardening security contexts
-
-The database initialization script runs when PostgreSQL initializes a new data volume.
-
-### Policy Validation
-
-The YAML files under `policies/` define:
-
-- Kyverno resource-limit enforcement
-- Kyverno privileged-container and escalation restrictions
-- Kyverno signed-image verification
-- Falco shell-execution and unexpected-egress rules
-
-Apply the policies with the appropriate Kyverno and Falco installations. These files do not require a live cluster for static inspection.
-
-### Verification
-
-Forward the frontend Service and open it locally:
+Deploy the incident router:
 
 ```bash
-kubectl -n three-tier-app port-forward service/frontend-service 8080:8080
+kubectl apply -f deploy/incident-router.yaml
+kubectl rollout status deployment/incident-router --namespace three-tier-app
+kubectl get pods,services,networkpolicies --namespace three-tier-app
 ```
 
-Visit `http://localhost:8080`.
+The `k8s-3tier.yaml` manifest includes the frontend, backend, PostgreSQL, Services, and NetworkPolicies.
+
+## Test the Incident Router
+
+Run the unit tests:
+
+```bash
+python -m pytest ops/incident_router/test_router.py -v
+```
+
+Forward the router and send the sample alert twice:
+
+```bash
+kubectl port-forward --namespace three-tier-app service/incident-router 8080:8080
+```
+
+In another terminal:
+
+```bash
+curl --fail http://127.0.0.1:8080/healthz
+
+curl --fail -X POST http://127.0.0.1:8080/webhook/alert \
+  -H "Content-Type: application/json" \
+  --data-binary "@ops/incident_router/sample_alert.json"
+
+curl --fail -X POST http://127.0.0.1:8080/webhook/alert \
+  -H "Content-Type: application/json" \
+  --data-binary "@ops/incident_router/sample_alert.json"
+```
+
+The first request reports `dry_run_created`; the second reports `deduplicated`.
+
+## Enable Live Integrations
+
+The router stays in dry-run mode unless Slack, Jira, and Gemini credentials are supplied and `DRY_RUN` is changed to `"false"`.
+
+Create the optional secret:
+
+```bash
+kubectl create secret generic incident-router-secrets \
+  --namespace three-tier-app \
+  --from-literal=GEMINI_API_KEY='your-gemini-key' \
+  --from-literal=SLACK_BOT_TOKEN='xoxb-your-bot-token' \
+  --from-literal=JIRA_BASE_URL='https://your-domain.atlassian.net' \
+  --from-literal=JIRA_EMAIL='you@example.com' \
+  --from-literal=JIRA_API_TOKEN='your-jira-api-token'
+```
+
+Update `DRY_RUN`, Slack owner IDs, and the catalog settings in `deploy/incident-router.yaml`, then apply it:
+
+```bash
+kubectl apply -f deploy/incident-router.yaml
+kubectl rollout restart deployment/incident-router --namespace three-tier-app
+```
+
+Never commit real API tokens or Jira credentials.
 
 ## Pull Request Security Gate
 
-Pull requests and pushes targeting `main` or `master` trigger `.github/workflows/pr-security-gate.yml`.
+`.github/workflows/pr-security-gate.yml` runs on pull requests and pushes to `main` or `master`. It checks:
 
-The workflow:
+- Gitleaks for secrets
+- Trivy for IaC misconfiguration
+- Checkov for Kubernetes misconfiguration
+- Semgrep for FastAPI and Python findings
+- Backend, frontend, and incident-router container images
+- CycloneDX SBOMs for all three images
 
-1. Scans repository secrets with Gitleaks.
-2. Scans configuration for high and critical findings with Trivy.
-3. Scans the Kubernetes manifest with Checkov.
-4. Runs Semgrep against the FastAPI backend.
-5. Builds the backend and frontend images.
-6. Scans both images for high and critical vulnerabilities.
-7. Ignores unfixed vulnerabilities in image scans.
-8. Generates CycloneDX SBOMs for both images.
-9. Posts or updates a DevSecOps report on pull requests.
-10. Blocks pull requests when a required deterministic check fails.
+The deterministic checks block merge when a required check fails. An optional `GEMINI_API_KEY` repository secret enables concise remediation comments for non-fork pull requests. Secret-bearing files are excluded from Gemini context.
 
-### Example Pull Request Security Report
+## Kyverno and Falco Policies
 
-When a test `.env` file containing an API key is committed, the `github-actions` bot can post a report similar to the following:
+Install Kyverno:
 
-> ❌ **Security gate: not passed**
->
-> | Scan | Result | Findings |
-> |---|---|---|
-> | Gitleaks | failed | 1 |
-> | Trivy config | passed | 0 |
-> | Checkov | passed | 0 |
-> | Backend SAST | passed | 0 |
-> | Backend image | passed | 0 |
-> | Frontend image | passed | 0 |
-> | SBOM | passed | 0 |
->
-> #### Gitleaks Findings
->
-> | ID | Location | Problem |
-> |---|---|---|
-> | `generic-api-key` | `scripts/dummy_secret_test.env:1` | Possible secret |
+```bash
+helm repo add kyverno https://kyverno.github.io/kyverno/
+helm repo update
+helm install kyverno kyverno/kyverno \
+  --namespace kyverno \
+  --create-namespace \
+  --wait
+```
 
-### Gemini Remediation Advisor
+Apply the Kubernetes policies:
 
-Add `GEMINI_API_KEY` as a repository secret to enable remediation guidance powered by `gemini-3.5-flash-lite`.
+```bash
+kubectl apply -f policies/require-limits.yaml
+kubectl apply -f policies/disallow-privileged.yaml
+kubectl get clusterpolicies
+```
 
-- Advisor output is attempted only when findings exist.
-- Fork pull requests do not receive AI analysis or PR comments.
-- Detected secret files and raw secret values are excluded from AI context.
-- Scanner results remain authoritative and are never overridden by AI advice.
+`policies/verify-signed-images.yaml` verifies GHCR images from the repository. `policies/falco-three-tier.yaml` contains runtime detections for shell execution and unexpected outbound connections.
+
+Verify admission enforcement with a non-compliant pod:
+
+```bash
+kubectl run policy-smoke-test \
+  --namespace three-tier-app \
+  --image=nginx:1.27 \
+  --dry-run=server \
+  --overrides='{"spec":{"containers":[{"name":"policy-smoke-test","image":"nginx:1.27","securityContext":{"allowPrivilegeEscalation":true}}]}}'
+```
 
 ## Supply Chain Verification
 
-On a push to `main` or `master`, the workflow:
+On a push to `main` or `master`, the workflow builds, pushes, and signs the backend, frontend, and incident-router images in GHCR using GitHub OIDC and Cosign.
 
-- Builds both images with provenance disabled.
-- Pushes tagged images to GHCR using the commit SHA.
-- Resolves the immutable repository digests.
-- Uses GitHub OIDC to request a short-lived keyless signing identity.
-- Signs both image digests with Cosign.
+Verify the pinned incident-router digest:
 
-No private signing key is stored in the repository or GitHub Actions secrets.
+```bash
+docker run --rm ghcr.io/sigstore/cosign/cosign:v3.1.1 verify \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-identity "https://github.com/Shashank-Y59/Guardrailed-DevSecOps-SRE-Auto-Triage-AIOps-Platform/.github/workflows/pr-security-gate.yml@refs/heads/main" \
+  "ghcr.io/shashank-y59/guardrailed-devsecops-sre-auto-triage-aiops-platform/incident-router@sha256:006bb0e5995f85fdb9bd34747e429d67868a28703d11f243b475823341bd5279"
+```
 
 ## Repository Layout
 
 ```text
-.github/workflows/    Pull request gate and release signing
-apps/backend/         FastAPI backend and container image
-apps/frontend/        Static portal, Nginx configuration, and container image
-apps/database/        PostgreSQL initialization script
-deploy/               Kubernetes deployment manifest
-policies/             Kyverno and Falco policy rules
-reports/              Generated scan reports
-scripts/              Local scanner and PR report scripts
+.github/workflows/    PR security gate and release signing
+apps/backend/         FastAPI backend
+apps/frontend/        Nginx frontend
+apps/database/        PostgreSQL initialization
+deploy/               Kubernetes manifests
+ops/incident_router/  Alert triage service
+policies/             Kyverno and Falco policies
+scripts/              Local scans and PR reporting
 ```
