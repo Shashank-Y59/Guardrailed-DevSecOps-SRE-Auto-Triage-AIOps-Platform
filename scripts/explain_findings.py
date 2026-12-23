@@ -19,6 +19,7 @@ SCANS = {
     "Backend SAST": ("semgrep-backend.json", "semgrep_backend"),
     "Backend image": ("trivy-backend.json", "trivy_backend"),
     "Frontend image": ("trivy-frontend.json", "trivy_frontend"),
+    "Incident router image": ("trivy-router.json", "trivy_router"),
     "SBOM": ("sbom-backend.cdx.json", "sbom"),
 }
 
@@ -67,9 +68,10 @@ def parse(name, data):
     elif name == "SBOM":
         if not isinstance(data, dict) or data.get("bomFormat") != "CycloneDX":
             raise ValueError("not a CycloneDX SBOM")
-        frontend_sbom = load_json(REPORTS / "sbom-frontend.cdx.json")
-        if not isinstance(frontend_sbom, dict) or frontend_sbom.get("bomFormat") != "CycloneDX":
-            raise ValueError("missing or invalid frontend CycloneDX SBOM")
+        for extra_sbom in ("sbom-frontend.cdx.json", "sbom-incident-router.cdx.json"):
+            sbom_doc = load_json(REPORTS / extra_sbom)
+            if not isinstance(sbom_doc, dict) or sbom_doc.get("bomFormat") != "CycloneDX":
+                raise ValueError(f"missing or invalid CycloneDX SBOM: {extra_sbom}")
     else:
         if not isinstance(data, dict) or "SchemaVersion" not in data:
             raise ValueError("not a Trivy report")
@@ -146,6 +148,9 @@ def get_safe_snippets(results):
             add_file("apps/backend/requirements.txt")
         elif name == "Frontend image":
             add_file("apps/frontend/Dockerfile")
+        elif name == "Incident router image":
+            add_file("ops/incident_router/Dockerfile")
+            add_file("ops/incident_router/requirements.txt")
         for f in findings[:MAX_PER_SCAN]:
             add_file(f.get("file"), f.get("line"))
 
